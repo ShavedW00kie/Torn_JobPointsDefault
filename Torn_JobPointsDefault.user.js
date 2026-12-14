@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Torn Job Points Default Setter
 // @namespace    https://github.com/ShavedW00kie/
-// @version      1.2.3
-// @description  Saves and verifies a default job-point amount, respects field limits, and protects manual edits. Includes current diagnostic and animated support modules.
+// @version      1.2.4
+// @description  Saves and verifies a default job-point amount, respects field limits, and protects manual edits. Includes diagnostics and optional Deck settings.
 // @author       ShavedW00kie (Torn: ThaWookie [2954173] )
 // @license      BSD-3-Clause
 // @homepageURL  https://github.com/ShavedW00kie
+// @downloadURL  https://github.com/ShavedW00kie/Torn_JobPointsDefault/raw/refs/heads/main/Torn_JobPointsDefault.user.js
+// @updateURL    https://github.com/ShavedW00kie/Torn_JobPointsDefault/raw/refs/heads/main/Torn_JobPointsDefault.user.js
 // @match        https://www.torn.com/jobs.php*
 // @grant        GM_info
 // @grant        GM_getValue
@@ -28,7 +30,217 @@
     // The full BSD-3-Clause notices below apply to this entire userscript,
     // including the host implementation and both embedded modules.
     const MyDebug = initializeModularDebugger(GM_info.script.name);
-    const VERSION = "1.2.3";
+/* W00kie Command Deck 1.0.0 | Client 1.0.0 | Debugger 1.0.5 | Donation UI 1.4 (inline tip) | API Master Codex 1.0.1 | Usage Guide 1.0.1 | OpenAPI 6.24.1 */
+/* Local lifecycle for the host. Only public capabilities cross the DOM. */
+let wd=null, wdShared=false, wdSlot=null, wdTip=null;
+function wdLocal(target) {
+    if (target) wdSlot = target;
+    if (wdShared || !wdSlot) {wdTip?.remove();return;}
+    if (!wdTip) wdTip = deckSupport('jobs');
+    if (wdTip.parentNode!==wdSlot) wdSlot.append(wdTip);
+    return wdTip;
+}
+function wdJoin(render, info, change) {
+    if(wd){wd.refresh();return;}
+    wd=createDeckClient('jobs', MyDebug, render, joined=>{
+        wdShared=joined;wdLocal();change?.(joined);
+    },info);
+}
+function wdRemove(){
+    wd?.destroy();wd=null;wdShared=false;wdTip?.remove();wdSlot=null;
+}
+function wdReport(ok) {
+    if(!wd?.mounted)return;
+    const msg=document.querySelector('#wdc-host .wdc-status');
+    if(msg){msg.textContent=ok?'Settings saved':'Could not save. Check storage.';msg.classList.toggle('wdc-warn',!ok);}
+}
+function wdActive(){
+    return !document.hidden && (typeof document.hasFocus!=='function'||document.hasFocus());
+}
+
+/* W00kie Command Deck client 1.0.0 | BSD-3-Clause | ShavedW00kie
+ * An owner offers its existing settings element on the current route.
+ * Events have no payload. No settings, authentication or network operations via events. */
+function createDeckClient(id, debug, provide, after, describe) {
+    "use strict";
+    if(!/^[a-z][a-z0-9-]{0,23}$/.test(id))throw TypeError('Invalid Deck client ID');
+    const doc = document, marker = doc.createElement("span");
+    const findHub = () => doc.getElementById("wdc-host");
+    marker.hidden = true;
+    marker.dataset.wdcClient = id;
+    marker.dataset.wdcProtocol = "1";
+    let node, origin, restore, host, claimed = false, ownDebug, opened = false, busy = false;
+    const send = name => marker.dispatchEvent(new Event("wdc:" + name, {bubbles:true}));
+    function release() {
+        if (!node) return;
+        const old = node;
+        node = null;
+        try {
+            delete old.dataset.wdcPanel;
+            if (origin?.parentNode?.isConnected) origin.replaceWith(old);
+            else if (!old.isConnected || old.closest("#wdc-host")) doc.body.append(old);
+            origin?.remove();
+            restore?.();
+        } finally {
+            origin = restore = null;
+            ownDebug?.remove();
+            ownDebug = null;
+            delete marker.dataset.wdcMounted;
+            opened = false;
+        }
+    }
+    function attach() {
+        if (busy) return;
+        const hub = findHub();
+        const slot = hub?.querySelector('[data-wdc-slot="' + id + '"]');
+        const valid = hub?.dataset.wdcHub === "1" && hub.parentNode === doc.body && marker.isConnected &&
+            marker.dataset.wdcProtocol==='1' && !!hub.querySelector('[data-wdc-owner-tools]');
+        if (!valid || !slot || node && !slot.contains(node)) release();
+        if (claimed !== valid || host !== hub) {
+            host = hub; claimed = !!valid;
+            marker.toggleAttribute('data-wdc-joined', claimed);
+            after?.(claimed);
+        }
+        if (!valid || !slot || node) return;
+        busy = true;
+        try {
+            const item = provide();
+            if (!item || !item.panel || item.panel.ownerDocument !== doc || item.panel.contains(hub)) return;
+            node = item.panel;
+            restore = item.restore;
+            if (node.parentNode) {
+                origin = doc.createComment('Settings return point');
+                node.before(origin);
+            }
+            node.dataset.wdcPanel = id;
+            slot.append(node);
+            item.show?.();
+            const bar = hub.querySelector('[data-wdc-owner-tools]');
+            if (bar) {
+                ownDebug = deckDebugControls(debug);
+                bar.append(ownDebug);
+            }
+            marker.dataset.wdcMounted = '1';
+            opened = true;
+        } catch (_) {
+            release();
+            debug.log({event:'Settings mount failed'},'WARN');
+        } finally { busy = false; }
+    }
+    function publish() {
+        if (!doc.body) return;
+        if (!marker.isConnected) doc.body.append(marker);
+        if (describe) {
+            let state;
+            try { state = describe(); } catch (_) {}
+            if (['session','configured','missing','partial','ready','paused','external'].includes(state) && marker.dataset.wdcAccess !== state)
+                marker.dataset.wdcAccess = state;
+        }
+        attach();
+        send("ready");
+    }
+    function select() {
+        if (busy || !findHub() || !marker.isConnected) return false;
+        send('select');
+        return !!node && opened && node.isConnected;
+    }
+    function close() { if (!node || busy) return false; send('close'); return !node; }
+    const observer = new MutationObserver(records=>{
+        if (!marker.isConnected || host !== findHub() || (node && !node.isConnected)) publish();
+    });
+    function start(){
+        if (!doc.body) return;
+        if (doc.querySelector('[data-wdc-client="'+id+'"]')) return;
+        marker.addEventListener('wdc:layout', attach);
+        marker.addEventListener('wdc:query', publish);
+        observer.observe(doc.body,{childList:true});
+        publish();
+    }
+    function destroy(){
+        doc.removeEventListener('DOMContentLoaded',start);
+        observer.disconnect();
+        release();
+        marker.removeEventListener('wdc:layout',attach);
+        marker.removeEventListener('wdc:query',publish);
+        marker.remove();
+        doc.dispatchEvent(new Event('wdc:removed'));
+    }
+    if(doc.body) start(); else doc.addEventListener('DOMContentLoaded',start,{once:true});
+    return {select,close,refresh:publish,destroy,get active(){return claimed},get mounted(){return !!node}};
+}
+function deckDebugControls(debug) {
+    const group=document.createElement('span');
+    group.className='wdc-diag';
+    function action(label,call){
+        const b=document.createElement('button');
+        b.type='button';
+        b.textContent=label;
+        b.addEventListener('click',function(event){
+            if(event.isTrusted) call.call(this);
+        });
+        group.append(b);
+        return b;
+    }
+    action('View logs',()=>debug.toggleView());
+    action('📋 Copy Logs to Clipboard',function(){ void debug.copy(this); });
+    return group;
+}
+function deckPanel(panel, extra) {
+    if(!panel) return null;
+    const before = [panel.hidden,panel.getAttribute("aria-hidden"),panel.classList.contains('open'),panel.open];
+    return {panel,show(){
+        panel.hidden=false;
+        panel.removeAttribute("aria-hidden");
+        if(panel.tagName==='DETAILS')panel.open=true;
+        panel.classList.add('open');
+        extra?.(true);
+    },restore(){
+        panel.hidden=before[0];
+        if(before[1]!==null)panel.setAttribute('aria-hidden',before[1]);
+        if(panel.tagName==='DETAILS')panel.open=before[3];
+        panel.classList.toggle('open',before[2]);
+        extra?.(false);
+    }};
+}
+
+// Donation UI Module 1.4, inline in-game option. Real-money control omitted pending permission.
+function deckSupport(owner) {
+    const tornUserId='2954173';
+const tipLink =
+    document.createElement("a");
+
+tipLink.href =
+    "https://www.torn.com/item.php";
+
+tipLink.target =
+    "_blank";
+
+tipLink.rel =
+    "noopener noreferrer";
+
+tipLink.className =
+    "tw-support-btn tw-torn-tip";
+
+tipLink.title =
+    `Opens Items - search "Xanax", ` +
+    `tap Send, enter ThaWookie ` +
+    `[${tornUserId}]`;
+
+tipLink.setAttribute(
+    "aria-label",
+    `Send a Xanax tip to ThaWookie ` +
+    `[${tornUserId}]`
+);
+
+tipLink.textContent =
+    "💊 Send a Xanax Tip";
+    tipLink.classList.add('wd-tip');
+    tipLink.dataset.wdSupport=owner;
+    tipLink.style.cssText='display:inline-flex;align-items:center;min-height:36px;color:#a4f1f2;background:#12303a;border:1px solid #366675;border-radius:7px;padding:5px 10px;font:600 13px system-ui;text-decoration:none';
+    return tipLink;
+}
+
+    const VERSION = "1.2.4";
     const KEY = "tjp_default_points";
     const SELECTOR = "input[name='jobPoints'], input#jobPoints, input.job-points";
     const OWN_UI = "#tjp-settings-panel, #tjp-settings-button, [id^='tw-debug-'], [id^='us-debug-']";
@@ -572,8 +784,7 @@
             observedHead = document.head;
             if (observedHead) {
                 headObserver = new MutationObserver(() => {
-                    if (!styleNode || !styleNode.isConnected || (support &&
-                        !document.getElementById(support.config.styleId))) scheduleFlush();
+                    if (!styleNode?.isConnected) scheduleFlush();
                 });
                 headObserver.observe(observedHead, { childList: true });
             }
@@ -590,7 +801,7 @@
         const host = header || document.body;
         settingsButton.classList.toggle("tjp-floating", !header);
         if (settingsButton.parentNode !== host) host.appendChild(settingsButton);
-        if (support) { support.injectStyles(); support.injectUI(); }
+
     }
 
     function element(tag, attributes = {}, text = "") {
@@ -624,12 +835,14 @@
     }
 
     function closeSettings() {
+        if(wd?.close())return;
         panel.hidden = true;
         settingsButton.setAttribute("aria-expanded", "false");
         settingsButton.focus();
     }
 
     function openSettings() {
+        if(wd?.select())return;
         ensureMounted();
         if (panel.hidden) settingsInput.value = String(defaultPoints);
         panel.hidden = false;
@@ -648,7 +861,7 @@
         applyButton.disabled = true;
         setStatus("Saving and checking the amount...");
         try {
-            await persistDefault(value);
+            await persistDefault(value);wdReport(true);
             setStatus("Saved and verified. Default JP amount: " + value + ".");
         } catch (error) {
             setStatus("Could not verify the save. Your active default was not changed. Try again or copy the logs.", true);
@@ -723,7 +936,10 @@
             if (event.key === "Escape") { event.stopPropagation(); closeSettings(); }
         });
         document.body.appendChild(panel);
-        support = new SupportModule({ host: supportHost });
+        debugActions.dataset.wdDiagnostics='';
+        // The Job Points standalone UI has an explicit support exception.
+        supportHost.previousElementSibling?.remove();tipHelp.remove();supportHost.remove();
+        wdJoin(()=>{if(panel.hidden&&!settingsInput.value)settingsInput.value=String(defaultPoints);updateSummary();return deckPanel(panel);});
     }
 
     function onFocusOut(event) {
@@ -766,7 +982,7 @@
         window.removeEventListener("popstate", onNavigation);
         window.removeEventListener("storage", onStorage);
         window.removeEventListener("pagehide", stop);
-        if (support) support.destroy();
+        wdRemove();
         MyDebug.destroy();
         if (panel) panel.remove();
         if (settingsButton) settingsButton.remove();
@@ -801,8 +1017,7 @@
         ensureMounted();
         MyDebug.log({
             event: "initialized", version: VERSION, storage: storageBackend.name,
-            debugger: "1.0.5 (supplied 1.0.4 plus clipboard fix)",
-            donation: "1.4.1 (supplied 1.4 settings adapter)", apiRequests: 0
+            apiRequests: 0
         });
         scheduleFlush();
         await loadSettings();
@@ -815,1284 +1030,32 @@
         });
     }
 
-    /* Embedded donation module, retaining all supplied visual features. */
-/*
- * Donation UI Module
- * Version 1.4.1 (settings adapter of the supplied v1.4)
- *
- * Reusable support/donation UI for Torn.com userscripts.
- *
- * Features:
- *   - Animated Buy Me a Coffee button
- *   - Animated coffee cup with squash-and-stretch movement
- *   - Animated steam
- *   - Animated coffee fill
- *   - Hover-to-fill coffee effect
- *   - Periodic diagonal button gleam
- *   - Animated liquid-style label transition
- *   - Torn Xanax-tip button
- *   - MutationObserver persistence against Torn/React DOM changes
- *   - TornPDA/mobile-compatible DOM implementation
- *   - Reduced-motion accessibility support
- *
- * License: BSD-3-Clause
- *
- * Copyright (c) 2026 ShavedW00kie
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- *    this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *
- * 3. Neither the name of the copyright holder nor the names of its
- *    contributors may be used to endorse or promote products derived from
- *    this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
- * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
- * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
- * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-
-    /* ============================================================
-     * CONFIGURATION
-     * ============================================================ */
-
-    const DEFAULT_CONFIG = Object.freeze({
-        bmcId: "bittick1c",
-        tornUserId: "2954173",
-
-        containerId: "tjp-support-module",
-        styleId: "tjp-support-module-style"
-    });
-
-    /*
-     * Unique counter used for SVG clipPath IDs.
-     *
-     * SVG IDs are document-global. If multiple instances of this
-     * module are ever created, sharing a clipPath ID can cause one
-     * SVG to reference another SVG's clipping path.
-     */
-    let coffeeInstanceCount = 0;
-
-    /* ============================================================
-     * SUPPORT MODULE
-     * ============================================================ */
-
-    class SupportModule {
-        constructor(config = {}) {
-            this.config = {
-                ...DEFAULT_CONFIG,
-                ...config
-            };
-
-            this.host = config.host || null;
-            this.observer = null;
-            this.observerAttached = false;
-            this.isInjecting = false;
-            this.destroyed = false;
-
-            this.init();
-        }
-
-        /* ========================================================
-         * INITIALIZATION
-         * ======================================================== */
-
-        init() {
-            if (this.destroyed) {
-                return;
-            }
-
-            if (!this.getBody()) {
-                if (document.readyState === "loading") {
-                    document.addEventListener(
-                        "DOMContentLoaded",
-                        () => this.init(),
-                        { once: true }
-                    );
-                }
-
-                return;
-            }
-
-            this.injectStyles();
-            this.injectUI();
-            this.attachObserver();
-        }
-
-        /* ========================================================
-         * DOM HELPERS
-         * ======================================================== */
-
-        getBody() {
-            return document.body || null;
-        }
-
-        getContainer() {
-            return document.getElementById(
-                this.config.containerId
-            );
-        }
-
-        isContainerConnected() {
-            const container = this.getContainer();
-
-            return Boolean(
-                container &&
-                container.isConnected
-            );
-        }
-
-        /* ========================================================
-         * STYLE INJECTION
-         * ======================================================== */
-
-        injectStyles() {
-            if (this.destroyed) {
-                return;
-            }
-
-            if (document.getElementById(this.config.styleId)) {
-                return;
-            }
-
-            const styles = `
-                /* =================================================
-                 * DONATION CONTAINER
-                 * ================================================= */
-
-                #${this.config.containerId} {
-                    position: static;
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 10px;
-                    font-family: Arial, sans-serif;
-                    box-sizing: border-box;
-                    touch-action: manipulation;
-                }
-
-                /* =================================================
-                 * GENERIC SUPPORT BUTTON
-                 * ================================================= */
-
-                #${this.config.containerId} .tw-support-btn {
-                    box-sizing: border-box;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    min-height: 40px;
-                    padding: 10px 15px;
-                    border-radius: 8px;
-                    font-size: 13px;
-                    font-weight: bold;
-                    line-height: 1.2;
-                    text-align: center;
-                    text-decoration: none !important;
-                    cursor: pointer;
-                    user-select: none;
-                    -webkit-tap-highlight-color: transparent;
-                    touch-action: manipulation;
-                }
-
-                #${this.config.containerId} .tw-support-btn:focus-visible {
-                    outline: 2px solid #ffffff;
-                    outline-offset: 2px;
-                }
-
-                /* =================================================
-                 * BUY ME A COFFEE BUTTON
-                 *
-                 * Visual design ported from the supplied animated
-                 * coffee-button implementation:
-                 *
-                 *   #FFDD00 yellow
-                 *   black foreground
-                 *   6px radius
-                 *   6px 12px compact padding
-                 *   11px / 600 typography
-                 *   animated glare
-                 *   animated cup
-                 * ================================================= */
-
-                #${this.config.containerId} .tw-bmc {
-                    position: relative;
-                    overflow: hidden;
-                    isolation: isolate;
-
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 6px;
-
-                    width: 100%;
-                    min-width: 170px;
-                    min-height: 40px;
-
-                    padding: 6px 12px;
-
-                    background: #FFDD00;
-                    color: #000000 !important;
-
-                    border: 1px solid #FFDD00;
-                    border-radius: 6px;
-
-                    font-size: 11px;
-                    font-weight: 600;
-                    line-height: 1.2;
-
-                    text-decoration: none !important;
-
-                    box-sizing: border-box;
-
-                    transition:
-                        opacity 0.15s ease,
-                        transform 0.15s ease;
-                }
-
-                /*
-                 * Keep all actual button contents above the
-                 * animated specular highlight.
-                 */
-                #${this.config.containerId} .tw-bmc > * {
-                    position: relative;
-                    z-index: 1;
-                }
-
-                /*
-                 * Subtle interaction feedback.
-                 *
-                 * Hover is deliberately opacity-based rather than
-                 * relying on desktop-only behavior for functionality.
-                 * The button remains fully usable through touch.
-                 */
-                #${this.config.containerId} .tw-bmc:hover {
-                    opacity: 0.9;
-                }
-
-                #${this.config.containerId} .tw-bmc:active {
-                    transform: scale(0.97);
-                }
-
-                /* =================================================
-                 * COFFEE CUP : SQUASH & STRETCH
-                 * ================================================= */
-
-                @keyframes tw-coffee-cup-hop {
-                    0% {
-                        transform:
-                            translateY(0)
-                            scale(1, 1);
-                    }
-
-                    18% {
-                        transform:
-                            translateY(0.5px)
-                            scale(1.08, 0.9);
-                    }
-
-                    32% {
-                        transform:
-                            translateY(-2px)
-                            scale(0.94, 1.08);
-                    }
-
-                    50% {
-                        transform:
-                            translateY(-3px)
-                            scale(1, 1);
-                    }
-
-                    68% {
-                        transform:
-                            translateY(0)
-                            scale(1.1, 0.88);
-                    }
-
-                    84% {
-                        transform:
-                            translateY(0)
-                            scale(0.97, 1.03);
-                    }
-
-                    100% {
-                        transform:
-                            translateY(0)
-                            scale(1, 1);
-                    }
-                }
-
-                #${this.config.containerId} .tw-coffee-cup {
-                    position: relative;
-                    display: inline-flex;
-                    flex-shrink: 0;
-
-                    transform-origin: 50% 100%;
-
-                    animation:
-                        tw-coffee-cup-hop
-                        2.4s
-                        cubic-bezier(0.4, 0, 0.5, 1)
-                        infinite;
-                }
-
-                /*
-                 * Cup outline remains above the steam.
-                 */
-                #${this.config.containerId} .tw-coffee-cup > svg {
-                    position: relative;
-                    z-index: 1;
-                    display: block;
-                }
-
-                /* =================================================
-                 * STEAM
-                 * ================================================= */
-
-                #${this.config.containerId} .tw-coffee-cup::before,
-                #${this.config.containerId} .tw-coffee-cup::after {
-                    content: "";
-
-                    position: absolute;
-
-                    bottom: 74%;
-
-                    width: 2px;
-                    height: 4px;
-
-                    border-radius: 999px;
-
-                    background:
-                        linear-gradient(
-                            to top,
-                            rgba(90, 58, 36, 0.5),
-                            rgba(90, 58, 36, 0)
-                        );
-
-                    opacity: 0;
-
-                    pointer-events: none;
-
-                    will-change:
-                        transform,
-                        opacity;
-                }
-
-                #${this.config.containerId} .tw-coffee-cup::before {
-                    left: 27%;
-
-                    animation:
-                        tw-coffee-steam
-                        2.8s
-                        ease-out
-                        infinite;
-                }
-
-                #${this.config.containerId} .tw-coffee-cup::after {
-                    left: 45%;
-
-                    animation:
-                        tw-coffee-steam
-                        2.8s
-                        ease-out
-                        infinite;
-
-                    animation-delay: -1.4s;
-                }
-
-                @keyframes tw-coffee-steam {
-                    0% {
-                        opacity: 0;
-
-                        transform:
-                            translateY(2px)
-                            scale(0.6, 0.5)
-                            skewX(0deg);
-                    }
-
-                    30% {
-                        opacity: 0.7;
-
-                        transform:
-                            translateY(0)
-                            scale(1, 0.9)
-                            skewX(4deg);
-                    }
-
-                    65% {
-                        opacity: 0.4;
-
-                        transform:
-                            translateY(-3px)
-                            scale(0.85, 1.2)
-                            skewX(-5deg);
-                    }
-
-                    100% {
-                        opacity: 0;
-
-                        transform:
-                            translateY(-5px)
-                            scale(0.5, 1.5)
-                            skewX(6deg);
-                    }
-                }
-
-                /* =================================================
-                 * COFFEE FILL
-                 * ================================================= */
-
-                #${this.config.containerId} .tw-coffee-fill {
-                    transform: scaleY(0.15);
-                    transform-origin: 50% 100%;
-
-                    animation:
-                        tw-coffee-refill
-                        7s
-                        cubic-bezier(0.45, 0, 0.55, 1)
-                        infinite;
-                }
-
-                @keyframes tw-coffee-refill {
-                    0% {
-                        transform: scaleY(0.15);
-                    }
-
-                    30% {
-                        transform: scaleY(0.95);
-                    }
-
-                    55% {
-                        transform: scaleY(0.75);
-                    }
-
-                    80% {
-                        transform: scaleY(0.3);
-                    }
-
-                    100% {
-                        transform: scaleY(0.15);
-                    }
-                }
-
-                /*
-                 * Hover overrides the normal coffee cycle and fills
-                 * the cup completely.
-                 */
-                #${this.config.containerId}
-                .tw-bmc:hover
-                .tw-coffee-fill {
-                    animation:
-                        tw-coffee-fill-to-full
-                        0.45s
-                        cubic-bezier(0.4, 0, 0.2, 1)
-                        forwards;
-                }
-
-                @keyframes tw-coffee-fill-to-full {
-                    to {
-                        transform: scaleY(1);
-                    }
-                }
-
-                /* =================================================
-                 * SPECULAR GLEAM
-                 * ================================================= */
-
-                /*
-                 * A soft diagonal highlight sweeps across the
-                 * yellow button every five seconds.
-                 */
-                #${this.config.containerId} .tw-bmc::after {
-                    content: "";
-
-                    position: absolute;
-
-                    top: 0;
-                    bottom: 0;
-                    left: -60%;
-
-                    width: 45%;
-
-                    pointer-events: none;
-
-                    background:
-                        linear-gradient(
-                            100deg,
-                            transparent 0%,
-                            rgba(255, 255, 255, 0.15) 35%,
-                            rgba(255, 255, 255, 0.75) 50%,
-                            rgba(255, 255, 255, 0.15) 65%,
-                            transparent 100%
-                        );
-
-                    transform: skewX(-18deg);
-
-                    will-change: transform;
-
-                    animation:
-                        tw-coffee-glare
-                        5s
-                        cubic-bezier(0.5, 0, 0.5, 1)
-                        infinite;
-                }
-
-                @keyframes tw-coffee-glare {
-                    0% {
-                        transform:
-                            translateX(0)
-                            skewX(-18deg);
-                    }
-
-                    22%,
-                    100% {
-                        transform:
-                            translateX(400%)
-                            skewX(-18deg);
-                    }
-                }
-
-                /* =================================================
-                 * LIQUID LABEL TRANSITION
-                 * ================================================= */
-
-                #${this.config.containerId} .tw-coffee-label {
-                    display: grid;
-                    align-items: center;
-                    justify-items: center;
-
-                    min-width: 0;
-                }
-
-                #${this.config.containerId} .tw-coffee-label > span {
-                    grid-area: 1 / 1;
-
-                    white-space: nowrap;
-
-                    transform-origin: 50% 50%;
-
-                    will-change:
-                        opacity,
-                        transform,
-                        filter;
-
-                    animation:
-                        tw-coffee-label-drip
-                        7s
-                        cubic-bezier(0.65, 0, 0.35, 1)
-                        infinite;
-                }
-
-                /*
-                 * The second label is exactly 50% out of phase,
-                 * creating the alternating liquid transition.
-                 */
-                #${this.config.containerId}
-                .tw-coffee-label
-                > span:nth-child(2) {
-                    animation-delay: -3.5s;
-                }
-
-                @keyframes tw-coffee-label-drip {
-                    0%,
-                    34% {
-                        opacity: 1;
-
-                        transform:
-                            translateY(0)
-                            scale(1, 1);
-
-                        filter: blur(0);
-                    }
-
-                    38% {
-                        opacity: 0.5;
-
-                        transform:
-                            translateY(2px)
-                            scale(0.94, 1.08);
-
-                        filter: blur(1.2px);
-                    }
-
-                    42% {
-                        opacity: 0;
-
-                        transform:
-                            translateY(9px)
-                            scale(1.06, 0.5);
-
-                        filter: blur(4px);
-                    }
-
-                    42.01%,
-                    92% {
-                        opacity: 0;
-
-                        transform:
-                            translateY(-9px)
-                            scale(1.06, 0.5);
-
-                        filter: blur(4px);
-                    }
-
-                    96% {
-                        opacity: 1;
-
-                        transform:
-                            translateY(1px)
-                            scale(1.05, 0.9);
-
-                        filter: blur(0);
-                    }
-
-                    98% {
-                        opacity: 1;
-
-                        transform:
-                            translateY(0)
-                            scale(0.99, 1.03);
-
-                        filter: blur(0);
-                    }
-
-                    100% {
-                        opacity: 1;
-
-                        transform:
-                            translateY(0)
-                            scale(1, 1);
-
-                        filter: blur(0);
-                    }
-                }
-
-                /* =================================================
-                 * TORN TIP BUTTON
-                 * ================================================= */
-
-                #${this.config.containerId} .tw-torn-tip {
-                    background-color: #8ab63d;
-                    color: #ffffff !important;
-
-                    border: 1px solid #6a8c2f;
-
-                    box-shadow:
-                        0 4px 6px rgba(0, 0, 0, 0.3);
-
-                    transition:
-                        transform 0.2s ease,
-                        background-color 0.2s ease;
-                }
-
-                #${this.config.containerId} .tw-torn-tip:active {
-                    transform: scale(0.95);
-                }
-
-                /* =================================================
-                 * REDUCED MOTION
-                 * ================================================= */
-
-                @media (prefers-reduced-motion: reduce) {
-                    #${this.config.containerId}
-                    .tw-coffee-cup {
-                        animation: none;
-                    }
-
-                    #${this.config.containerId}
-                    .tw-coffee-cup::before,
-                    #${this.config.containerId}
-                    .tw-coffee-cup::after {
-                        animation: none;
-                        opacity: 0;
-                    }
-
-                    #${this.config.containerId}
-                    .tw-coffee-fill {
-                        animation: none;
-                        transform: scaleY(0.8);
-                    }
-
-                    #${this.config.containerId}
-                    .tw-coffee-label > span {
-                        animation: none;
-                        opacity: 0;
-                        filter: none;
-                        transform: none;
-                    }
-
-                    #${this.config.containerId}
-                    .tw-coffee-label
-                    > span:nth-child(2) {
-                        opacity: 1;
-                    }
-
-                    #${this.config.containerId}
-                    .tw-bmc::after {
-                        animation: none;
-                        opacity: 0;
-                    }
-                }
-
-                /* =================================================
-                 * MOBILE / TORN PDA
-                 * ================================================= */
-
-                @media (max-width: 480px) {
-                    #${this.config.containerId} {
-                        width: 100%;
-                    }
-
-                    #${this.config.containerId}
-                    .tw-support-btn {
-                        width: 100%;
-                    }
-
-                    #${this.config.containerId}
-                    .tw-bmc {
-                        min-width: 0;
-                    }
-                }
-            `;
-
-            /*
-             * Preferred Tampermonkey path.
-             *
-             * Some restricted WebViews can expose GM_addStyle but
-             * still throw when it is called. Fall back safely.
-             */
-            if (typeof GM_addStyle === "function") {
-                try {
-                    const created = GM_addStyle(styles);
-                    const node = created && created.nodeType === 1 ? created :
-                        Array.from(document.querySelectorAll("style")).find(item => item.textContent === styles);
-                    if (node) { node.id = this.config.styleId; return; }
-                } catch (_) {
-                    /*
-                     * Fall through to normal DOM style injection.
-                     */
-                }
-            }
-
-            this.injectStyleElement(styles);
-        }
-
-        injectStyleElement(styles) {
-            if (document.getElementById(this.config.styleId)) {
-                return;
-            }
-
-            const styleNode =
-                document.createElement("style");
-
-            styleNode.id =
-                this.config.styleId;
-
-            styleNode.type =
-                "text/css";
-
-            styleNode.textContent =
-                styles;
-
-            if (document.head) {
-                document.head.appendChild(styleNode);
-                return;
-            }
-
-            const body = this.getBody();
-
-            if (body) {
-                body.appendChild(styleNode);
-            }
-        }
-
-        /* ========================================================
-         * COFFEE BUTTON
-         * ======================================================== */
-
-        buildCoffeeButton() {
-            coffeeInstanceCount += 1;
-
-            const clipId =
-                `${this.config.containerId}-coffee-clip-${coffeeInstanceCount}`;
-
-            const bmcLink =
-                document.createElement("a");
-
-            bmcLink.className =
-                "tw-support-btn tw-bmc";
-
-            bmcLink.href =
-                `https://www.buymeacoffee.com/${encodeURIComponent(
-                    this.config.bmcId
-                )}`;
-
-            bmcLink.target = "_blank";
-
-            bmcLink.rel =
-                "noopener noreferrer";
-
-            bmcLink.title =
-                "Support ThaWookie";
-
-            bmcLink.setAttribute(
-                "aria-label",
-                "Buy me a coffee : support ThaWookie"
-            );
-
-            /*
-             * ----------------------------------------------------
-             * Animated coffee cup
-             * ----------------------------------------------------
-             */
-
-            const cup =
-                document.createElement("span");
-
-            cup.className =
-                "tw-coffee-cup";
-
-            cup.setAttribute(
-                "aria-hidden",
-                "true"
-            );
-
-            const svg =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "svg"
-                );
-
-            svg.setAttribute(
-                "width",
-                "16"
-            );
-
-            svg.setAttribute(
-                "height",
-                "16"
-            );
-
-            svg.setAttribute(
-                "viewBox",
-                "0 0 24 24"
-            );
-
-            svg.setAttribute(
-                "fill",
-                "none"
-            );
-
-            svg.setAttribute(
-                "stroke",
-                "currentColor"
-            );
-
-            svg.setAttribute(
-                "stroke-width",
-                "1.5"
-            );
-
-            svg.setAttribute(
-                "aria-hidden",
-                "true"
-            );
-
-            /*
-             * SVG clip path.
-             *
-             * This is intentionally generated through DOM APIs
-             * rather than innerHTML so the only dynamic value,
-             * clipId, cannot become an HTML injection vector.
-             */
-
-            const defs =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "defs"
-                );
-
-            const clipPath =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "clipPath"
-                );
-
-            clipPath.setAttribute(
-                "id",
-                clipId
-            );
-
-            const clipShape =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "path"
-                );
-
-            clipShape.setAttribute(
-                "d",
-                "M5 8h11v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8z"
-            );
-
-            clipPath.appendChild(
-                clipShape
-            );
-
-            defs.appendChild(
-                clipPath
-            );
-
-            svg.appendChild(
-                defs
-            );
-
-            /*
-             * Coffee liquid.
-             *
-             * The CSS transform animation controls its visible
-             * fill level.
-             */
-            const coffeeFill =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "rect"
-                );
-
-            coffeeFill.setAttribute(
-                "class",
-                "tw-coffee-fill"
-            );
-
-            coffeeFill.setAttribute(
-                "x",
-                "5"
-            );
-
-            coffeeFill.setAttribute(
-                "y",
-                "8"
-            );
-
-            coffeeFill.setAttribute(
-                "width",
-                "11"
-            );
-
-            coffeeFill.setAttribute(
-                "height",
-                "9"
-            );
-
-            coffeeFill.setAttribute(
-                "fill",
-                "#6f4e37"
-            );
-
-            coffeeFill.setAttribute(
-                "stroke",
-                "none"
-            );
-
-            coffeeFill.setAttribute(
-                "clip-path",
-                `url(#${clipId})`
-            );
-
-            svg.appendChild(
-                coffeeFill
-            );
-
-            /*
-             * Cup body outline.
-             */
-            const cupBody =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "path"
-                );
-
-            cupBody.setAttribute(
-                "stroke-linecap",
-                "round"
-            );
-
-            cupBody.setAttribute(
-                "stroke-linejoin",
-                "round"
-            );
-
-            cupBody.setAttribute(
-                "d",
-                "M5 8h11v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8z"
-            );
-
-            svg.appendChild(
-                cupBody
-            );
-
-            /*
-             * Cup handle.
-             */
-            const cupHandle =
-                document.createElementNS(
-                    "http://www.w3.org/2000/svg",
-                    "path"
-                );
-
-            cupHandle.setAttribute(
-                "stroke-linecap",
-                "round"
-            );
-
-            cupHandle.setAttribute(
-                "stroke-linejoin",
-                "round"
-            );
-
-            cupHandle.setAttribute(
-                "d",
-                "M16 9h2.5a2.5 2.5 0 0 1 0 5H16"
-            );
-
-            svg.appendChild(
-                cupHandle
-            );
-
-            cup.appendChild(
-                svg
-            );
-
-            bmcLink.appendChild(
-                cup
-            );
-
-            /*
-             * ----------------------------------------------------
-             * Animated label
-             * ----------------------------------------------------
-             */
-
-            const label =
-                document.createElement("span");
-
-            label.className =
-                "tw-coffee-label";
-
-            label.setAttribute(
-                "aria-hidden",
-                "true"
-            );
-
-            const supportLabel =
-                document.createElement("span");
-
-            supportLabel.textContent =
-                "Support the project?";
-
-            const coffeeLabel =
-                document.createElement("span");
-
-            coffeeLabel.textContent =
-                "Buy me a coffee";
-
-            label.appendChild(
-                supportLabel
-            );
-
-            label.appendChild(
-                coffeeLabel
-            );
-
-            bmcLink.appendChild(
-                label
-            );
-
-            return bmcLink;
-        }
-
-        /* ========================================================
-         * UI INJECTION
-         * ======================================================== */
-
-        injectUI() {
-            if (
-                this.destroyed ||
-                this.isInjecting
-            ) {
-                return;
-            }
-
-            const body = this.host || this.getBody();
-
-            if (!body || !body.isConnected) {
-                return;
-            }
-
-            if (this.isContainerConnected()) {
-                return;
-            }
-
-            this.isInjecting = true;
-
-            try {
-                /*
-                 * Remove stale disconnected node, if present.
-                 */
-                const existingContainer =
-                    this.getContainer();
-
-                if (existingContainer) {
-                    existingContainer.remove();
-                }
-
-                const container =
-                    document.createElement("div");
-
-                container.id =
-                    this.config.containerId;
-
-                container.setAttribute(
-                    "role",
-                    "complementary"
-                );
-
-                container.setAttribute(
-                    "aria-label",
-                    "Support ThaWookie"
-                );
-
-                /*
-                 * Animated Buy Me a Coffee button.
-                 */
-                const bmcLink =
-                    this.buildCoffeeButton();
-
-                /*
-                 * ------------------------------------------------
-                 * Torn Xanax Tip
-                 * ------------------------------------------------
-                 */
-
-                const tipLink =
-                    document.createElement("a");
-
-                tipLink.href =
-                    "https://www.torn.com/item.php";
-
-                tipLink.target =
-                    "_blank";
-
-                tipLink.rel =
-                    "noopener noreferrer";
-
-                tipLink.className =
-                    "tw-support-btn tw-torn-tip";
-
-                tipLink.title =
-                    `Opens Items : search "Xanax", ` +
-                    `tap Send, enter ThaWookie ` +
-                    `[${this.config.tornUserId}]`;
-
-                tipLink.setAttribute(
-                    "aria-label",
-                    `Send a Xanax tip to ThaWookie ` +
-                    `[${this.config.tornUserId}]`
-                );
-
-                tipLink.textContent =
-                    "💊 Send a Xanax Tip";
-
-                /*
-                 * Assemble donation controls.
-                 */
-                container.appendChild(
-                    bmcLink
-                );
-
-                container.appendChild(
-                    tipLink
-                );
-
-                /*
-                 * Mount inside the host userscript's settings section.
-                 * The host restores that section if Torn removes it.
-                 */
-                body.appendChild(
-                    container
-                );
-            } finally {
-                this.isInjecting = false;
-            }
-        }
-
-        /* ========================================================
-         * MUTATION OBSERVER
-         * ======================================================== */
-
-        attachObserver() {
-            if (this.destroyed || this.observerAttached ||
-                typeof MutationObserver === "undefined") return;
-            const host = this.host || this.getBody();
-            if (!host) return;
-            this.observer = new MutationObserver(() => {
-                if (this.destroyed || this.isInjecting || !host.isConnected) return;
-                if (!document.getElementById(this.config.styleId)) this.injectStyles();
-                if (!this.isContainerConnected()) this.injectUI();
-            });
-            // Only the module mount and style parent, not Torn's React subtree.
-            this.observer.observe(host, { childList: true });
-            if (document.head) this.observer.observe(document.head, { childList: true });
-            this.observerAttached = true;
-        }
-
-        /* ========================================================
-         * CLEANUP
-         * ======================================================== */
-
-        destroy() {
-            this.destroyed = true;
-
-            if (this.observer) {
-                try {
-                    this.observer.disconnect();
-                } catch (_) {
-                    /*
-                     * Nothing further required.
-                     */
-                }
-            }
-
-            this.observer = null;
-            this.observerAttached = false;
-
-            const container =
-                this.getContainer();
-
-            if (container) {
-                container.remove();
-            }
-            const style = document.getElementById(this.config.styleId);
-            if (style) style.remove();
-        }
-    }
-
-    /* Embedded debugger, retaining the supplied inspector and log engine. */
 /**
  * File: userscript-debugger-module.js
- * Version: 1.0.5 (clipboard compatibility fix of supplied v1.0.4)
+ * Version: 1.0.5
+ * Module ID: userscript-debugger-module
+ * 2026-12-12: preserve named counters, filter private fields before clipping,
+ * stop on focus loss or detach, batch watch paints and isolate debugger UI.
+ * In-memory only. No network, storage, interception or independent matches.
+ * Send reviewed event names, numeric counts/statuses and route templates only.
+ * Never supply page text, raw responses, secrets, proxies or personal data.
+ * Filters cannot identify arbitrary prose or private application identifiers.
+ * Structural selectors are best effort. Review reports before sharing.
+ * Limits below count UTF-16 units. Copy includes all retained entries.
+ * Sample up to 8 changes per delivery, retain 40. Re-pick after replacement.
+ * Host owns settings, donations and teardown. If GM_info.script.name is
+ * unavailable use the literal host name. Bind once per mounted settings row.
+ * Keep the toggle and Copy Logs to Clipboard beside the support controls.
+ * Frozen API. log(message, level="INFO"), info/warn/error(message), clear(),
+ * stopInspection() and destroy() return undefined. toggleView() returns
+ * visibility. inspect(), inspectElement(node) and watchElement(node=selection)
+ * return success booleans. getInspectionReport() returns plain text.
+ * copy(button=null) and copyInspection(button=null) resolve to booleans.
+ * Only use inspection on the page the user opened and is actively viewing.
+ * Blur ends selection. Stop watch retains only selection lifecycle tracking.
+ * Clipboard fallback briefly creates a read-only textarea in the page.
+ * Reserved count labels are literal only as keys. Other ambiguous credential-
+ * shaped names get distinct masked labels. No raw headers or stack traces.
  * Advanced Modular Userscript Debugger with optional DOM Inspector
  * Author: ShavedW00kie (Torn: ThaWookie [2954173] )
  * Namespace: https://github.com/ShavedW00kie/
@@ -2137,6 +1100,7 @@ function initializeModularDebugger(scriptNamespace) {
     "use strict";
     if (scriptNamespace === undefined) scriptNamespace = "App";
 
+
     const randomId = (() => {
         try {
             if (typeof crypto !== "undefined" && crypto.randomUUID) {
@@ -2160,7 +1124,7 @@ function initializeModularDebugger(scriptNamespace) {
     });
     const state = {
         logs: [], head: 0, length: 0, destroyed: false, 
-        frames: new Set(), statuses: new Map(), resizeObserver: null,
+        controls: new Map(), frames: new Set(), statuses: new Map(), resizeObserver: null,
         root: null, logArea: null, inspector: null, inspectorText: null,
         style: null, statusBar: null, highlight: null,
         panelMode: "logs", selected: null, picking: false,
@@ -2170,26 +1134,39 @@ function initializeModularDebugger(scriptNamespace) {
         pendingMutations: 0, mutationLogPending: false,
         viewportListeners: false, highlightPending: false
     };
-    const SENSITIVE = /(?:^key$|api[_-]?key|apikey|token|auth|authorization|cookie|secret|passwd|password|csrf|session|bearer|credential|client[_-]?secret|refresh[_-]?token|access[_-]?token)/i;
+    const SENSITIVE = /(?:key$|headers?|payload|postdata|requestbody|response(?!Status|Time|Code|Count)|body$|private|^form|formData|value$|^text$|pageText|innerText|textContent|html|stack|url|href|query|^data$|api[_-]?key|apikey|token|auth|authorization|cookie|secret|passwd|password|csrf|session|bearer|credential|client[_-]?secret|refresh[_-]?token|access[_-]?token)/i;
     const SAFE_ATTRIBUTES = new Set([
         "id", "class", "role", "type", "aria-expanded",
         "aria-hidden", "data-testid", "data-test", "data-role", "data-state"
     ]);
 
     /* ---------- Redacted, bounded logging ---------- */
+    const counters = new Set(["outsideContainer", "comparisonErrors"]);
+    const namespace = typeof scriptNamespace === "string" ? redact(scriptNamespace) : "App";
     function redact(value) {
-        return String(value)
-            .replace(/\b(?:Authorization|Proxy-Authorization)\s*:\s*[^\r\n]+/gi, "Authorization: [REDACTED]")
-            .replace(/\b[A-Za-z0-9]{16}\b/g, "[POSSIBLE KEY REDACTED]")
-            // Bearer tokens and known secret-bearing URL parameters.
-            .replace(/(\bBearer\s+)[A-Za-z0-9._~+/-]+/gi, "$1[REDACTED]")
-            .replace(/([?&](?:key|api_key|token|access_token|refresh_token|secret|session|csrf)=)[^&#\s\"'<>}\]]+/gi, "$1[REDACTED]")
-            // Quoted property values, including embedded spaces.
-            .replace(/(["']?(?:api[_-]?key|apikey|token|authorization|cookie|password|passwd|secret|csrf|session|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(["'])([^"']*)\2/gi,
-                (_, prefix, quote) => `${prefix}${quote}[REDACTED]${quote}`)
-            // Unquoted key=value patterns.
-            .replace(/(["']?(?:api[_-]?key|apikey|token|authorization|cookie|password|passwd|secret|csrf|session|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(?!["'])([^\s"',;}&\]]+)/gi,
-                (_, prefix) => `${prefix}[REDACTED]`);
+        const text = String(value);
+        // Drop whole credential-bearing lines, including multi-cookie tails.
+        // Match each assignment name once even on long repeated input.
+        const clean = /[:=]|\b(?:bearer|basic|apikey)\s/i.test(text) ?
+            text.split(/\r?\n/).map(line => {
+                if (/\b(?:bearer|basic|apikey)\s/i.test(line)) return "[REDACTED]";
+                const assignment = /(?:^|[^\w-])([\w-]+)["']?\s*[:=]/g;
+                let match;
+                while ((match = assignment.exec(line))) {
+                    if (SENSITIVE.test(match[1])) return "[REDACTED]";
+                    assignment.lastIndex--; // Reuse the delimiter for chained assignments.
+                }
+                return line;
+            }).join("\n") : text;
+        return clean
+            .replace(/(?:[a-z][\w+.-]{0,20}:\/\/|\/\/|(?:^|\s)\/[^\s?]*[?#]|\?\w+=|\b(?:data|javascript|mailto):)[^\s]*/gi, "[URL OMITTED]")
+            .replace(/(^|[^A-Za-z0-9])[A-Za-z0-9]{16}(?![A-Za-z0-9])/g, "$1[POSSIBLE KEY REDACTED]");
+    }
+    function fieldName(result, key) {
+        const base = counters.has(key) ? key : trim(redact(key), 160);
+        let name = base;
+        for (let i = 2; Object.prototype.hasOwnProperty.call(result, name); i++) name = base + "#" + i;
+        return name;
     }
 
     // Does not call getters or toJSON. Proxies can still execute traps; never
@@ -2199,10 +1176,11 @@ function initializeModularDebugger(scriptNamespace) {
         const path = new WeakSet();
         function visit(item, depth) {
             if (--remaining < 0) return "[Traversal limit]";
-            if (typeof item === "string") return redact(item.slice(0, 8192));
+            if (typeof item === "string") return trim(redact(item), 8192);
+            if (typeof item === "number" && /^\d{16}$/.test(String(item))) return "[POSSIBLE KEY REDACTED]";
             if (item === null || typeof item === "boolean" || typeof item === "number") return item;
             if (typeof item === "undefined") return "[undefined]";
-            if (typeof item === "bigint" || typeof item === "symbol") return String(item);
+            if (typeof item === "bigint" || typeof item === "symbol") return redact(item);
             if (typeof item === "function") return "[Function]";
             if (path.has(item)) return "[Circular]";
             if (depth >= 5) return "[Depth limit]";
@@ -2210,20 +1188,23 @@ function initializeModularDebugger(scriptNamespace) {
             try {
                 const result = Object.create(null);
                 let count = 0;
+                // Lazy stack formatting can invoke custom message/name getters.
                 if (item instanceof Error) {
-                    for (const key of ["name", "message", "stack"]) {
-                        const descriptor = Object.getOwnPropertyDescriptor(item, key);
-                        result[key] = descriptor && "value" in descriptor
-                            ? visit(descriptor.value, depth + 1) : "[Unavailable/accessor]";
+                    for (const key of ["name", "message"]) {
+                        const d = Object.getOwnPropertyDescriptor(item, key);
+                        result[key] = d && "value" in d ? visit(d.value, depth + 1) : "[Unavailable/accessor]";
                     }
+                    result.stack = "[REDACTED]";
                 }
+                if (typeof Node === "function" && item instanceof Node) return "[DOM omitted]";
                 // for-in permits early exit without allocating Object.keys for
                 // every property. Reflection itself is not a hard time limit.
                 for (const key in item) {
                     if (!Object.prototype.hasOwnProperty.call(item, key)) continue;
                     if (++count > 40 || remaining <= 0) { result["[Truncated]"] = true; break; }
                     const descriptor = Object.getOwnPropertyDescriptor(item, key);
-                    result[redact(key.slice(0, 160))] = SENSITIVE.test(key) ? "[REDACTED]"
+                    if (item instanceof Error && ["name", "message", "stack"].includes(key)) continue;
+                    result[fieldName(result, key)] = SENSITIVE.test(key) ? "[REDACTED]"
                         : descriptor && "value" in descriptor ? visit(descriptor.value, depth + 1) : "[Accessor omitted]";
                 }
                 return result;
@@ -2231,7 +1212,7 @@ function initializeModularDebugger(scriptNamespace) {
             finally { path.delete(item); }
         }
         try {
-            if (typeof value === "string") return redact(value.slice(0, LIMITS.entry));
+            if (typeof value === "string") return trim(redact(value), LIMITS.entry);
             return JSON.stringify(visit(value, 0));
         } catch (_) { return "[Unserializable]"; }
     }
@@ -2301,6 +1282,7 @@ function initializeModularDebugger(scriptNamespace) {
         if (selection) for (let i = 0; i < selection.rangeCount; i++) ranges.push(selection.getRangeAt(i).cloneRange());
         let caret = null;
         try { if (previousFocus && typeof previousFocus.selectionStart === "number") caret = [previousFocus.selectionStart, previousFocus.selectionEnd, previousFocus.selectionDirection]; } catch (_) {}
+        markUI(input);
         input.value = text;
         input.readOnly = true;
         input.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;z-index:-1";
@@ -2315,32 +1297,26 @@ function initializeModularDebugger(scriptNamespace) {
             input.remove();
             try { if (previousFocus && previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
                 if (caret) previousFocus.setSelectionRange(...caret);
-                if (selection) { selection.removeAllRanges(); ranges.forEach(range => selection.addRange(range)); } } catch (_) { /* Non-focusable element. */ }
+                else if (selection) { selection.removeAllRanges(); ranges.forEach(range => selection.addRange(range)); } } catch (_) { /* Non-focusable element. */ }
         }
     }
     async function writeClipboard(text) {
-        const pdaShim = typeof GM_info !== "undefined" && GM_info &&
-            /GMforPDA/i.test(String(GM_info.scriptHandler || ""));
-        // GMforPDA's clipboard wrapper does not return its browser Promise.
-        // Await the browser API directly so rejection reaches our fallback.
-        if (!pdaShim) {
-            try {
-                if (typeof GM_setClipboard === "function") {
-                    await Promise.resolve(GM_setClipboard(text, "text"));
-                    return true;
-                }
-            } catch (_) { /* Try the Promise-based manager API. */ }
-            try {
-                if (typeof GM !== "undefined" && GM && typeof GM.setClipboard === "function") {
-                    await GM.setClipboard(text, "text");
-                    return true;
-                }
-            } catch (_) { /* Try browser APIs. */ }
-        }
-        if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-            try { await navigator.clipboard.writeText(text); return true; }
-            catch (_) { /* Restricted WebView. */ }
-        }
+        try {
+            if (typeof GM_setClipboard === "function") {
+                if (await Promise.resolve(GM_setClipboard(text, "text")) !== false) return true;
+            }
+        } catch (_) { /* Try modern manager. */ }
+        try {
+            if (typeof GM !== "undefined" && typeof GM.setClipboard === "function") {
+                if (await GM.setClipboard(text, "text") !== false) return true;
+            }
+        } catch (_) { /* Try browser APIs. */ }
+        try {
+            if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch (_) { /* Restricted WebView. */ }
         return copyFallback(text);
     }
     function showCopyResult(button, result) {
@@ -2357,7 +1333,7 @@ function initializeModularDebugger(scriptNamespace) {
         state.statuses.set(button, saved);
     }
     async function copy(button = null) {
-        if (state.destroyed) return false;
+        if (!active()) return false;
         const text = state.logs.slice(state.head).join("\n");
         if (!text) { showCopyResult(button, "Empty"); return false; }
         const success = await writeClipboard(text);
@@ -2368,25 +1344,35 @@ function initializeModularDebugger(scriptNamespace) {
 
     /* ---------- Safe DOM descriptions ---------- */
     function isElement(node) { return Boolean(node && node.nodeType === 1 && node.tagName); }
-    function tag(node) { return isElement(node) ? node.tagName.toLowerCase() : "(none)"; }
+    function tag(node) { return isElement(node) ? redact(node.tagName.toLowerCase()) : "(none)"; }
+    function safeToken(name) {
+        return /^[\w-]+$/.test(name) && !SENSITIVE.test(name) && redact(name) === name;
+    }
+    function firstChildren(element) {
+        const list = [];
+        for (let child = element.firstElementChild; child && list.length < LIMITS.children; child = child.nextElementSibling) {
+            if (!isOurUI(child)) list.push(child);
+        }
+        return list;
+    }
     function describe(node) {
-        if (!isElement(node)) return "(none)";
+        if (!isElement(node) || isOurUI(node)) return "(none)";
         let text = tag(node);
         const nodeId = node.getAttribute("id");
-        if (nodeId && !SENSITIVE.test(nodeId)) text += `#${trim(redact(nodeId), 50)}`;
-        const classes = Array.from(node.classList || []).filter(name => !SENSITIVE.test(name)).slice(0, 3);
+        if (nodeId && safeToken(nodeId)) text += `#${trim(redact(nodeId), 50)}`;
+        const classes = Array.from(node.classList || []).filter(name => safeToken(name)).slice(0, 3);
         if (classes.length) text += "." + classes.map(name => trim(redact(name), 48)).join(".");
         return trim(text, 180);
     }
     function selectorSegment(node) {
         if (!isElement(node)) return "";
         const nodeId = node.getAttribute("id");
-        if (nodeId && /^[A-Za-z_][\w-]{0,60}$/.test(nodeId) && !SENSITIVE.test(nodeId)) {
+        if (nodeId && /^[A-Za-z_][\w-]{0,60}$/.test(nodeId) && safeToken(nodeId)) {
             return `#${nodeId}`;
         }
         let part = tag(node);
         const classNames = Array.from(node.classList || [])
-            .filter(name => /^[A-Za-z_][\w-]{0,45}$/.test(name) && !SENSITIVE.test(name))
+            .filter(name => /^[A-Za-z_][\w-]{0,45}$/.test(name) && safeToken(name))
             .slice(0, 2);
         part += classNames.map(name => `.${name}`).join("");
         if (node.parentElement) {
@@ -2414,7 +1400,8 @@ function initializeModularDebugger(scriptNamespace) {
         if (!isElement(element)) return "";
         for (const attr of Array.from(element.attributes || [])) {
             if (!SAFE_ATTRIBUTES.has(attr.name) || SENSITIVE.test(attr.name)) continue;
-            if (SENSITIVE.test(attr.value)) continue;
+            if (!attr.value.split(/\s+/).every(safeToken)) continue;
+            if (attr.name !== "class" && /\s/.test(attr.value)) continue;
             result.push(`${attr.name}="${escapeHTML(trim(redact(attr.value), 90))}"`);
             if (result.length >= 8) break;
         }
@@ -2434,7 +1421,7 @@ function initializeModularDebugger(scriptNamespace) {
             const open = `<${name}${safeAttributeText(node)}>`;
             if (skip.test(name)) return `${open}[contents omitted]</${name}>`;
             if (depth >= 2) return `${open}[descendants omitted]</${name}>`;
-            const kids = Array.from(node.children).slice(0, LIMITS.children);
+            const kids = firstChildren(node);
             const nested = kids.map(child => recurse(child, depth + 1)).join("\n");
             const note = node.children.length > LIMITS.children ? "\n[additional children omitted]" : "";
             return `${open}${nested ? `\n${nested}${note}\n` : "[text omitted]"}</${name}>`;
@@ -2453,21 +1440,20 @@ function initializeModularDebugger(scriptNamespace) {
     }
     function getInspectionReport() {
         const element = state.selected;
-        if (!isElement(element)) return "No element selected.";
+        if (!active() || !isElement(element) || !element.isConnected) return "No element selected.";
         const ancestors = [];
         let ancestor = element.parentElement;
         for (let i = 0; i < LIMITS.parents && isElement(ancestor); i++, ancestor = ancestor.parentElement) {
             ancestors.push(`  ${i + 1}. ${describe(ancestor)}`);
         }
-        const children = Array.from(element.children).slice(0, LIMITS.children)
+        const children = firstChildren(element)
             .map((child, index) => `  ${index + 1}. ${describe(child)}`);
-        const page = typeof location !== "undefined"
-            ? (location.origin === "null" ? "(local document)" : `${location.origin}${location.pathname}`)
-            : "(unknown)";
-        return trim(redact([
-            `DOM INSPECTION | ${redact(String(scriptNamespace))}`,
+        const page = typeof location !== "undefined" && location.hostname === "www.torn.com"
+            ? "www.torn.com" : "(origin omitted)";
+        return trim([
+            `DOM INSPECTION | ${redact(namespace)}`,
             `Time: ${new Date().toISOString()}`,
-            `Page (query omitted): ${redact(page)}`,
+            `Page (path and query omitted): ${redact(page)}`,
             `Selected: ${describe(element)}`,
             `Connected: ${element.isConnected}`,
             `Selector (best effort): ${makeSelector(element)}`,
@@ -2477,21 +1463,29 @@ function initializeModularDebugger(scriptNamespace) {
             `Sibling context: previous=${describe(element.previousElementSibling)}, next=${describe(element.nextElementSibling)}`,
             `Structural preview (text nodes, form values, URLs and scripts omitted; review attributes before sharing):\n${structuralHTML(element)}`,
             `Recent observed mutations (${state.changeLog.length}):\n${state.changeLog.join("\n") || "  (none)"}`
-        ].join("\n\n")), LIMITS.report);
+        ].join("\n\n"), LIMITS.report);
     }
 
     /* ---------- On-demand DOM selection and mutation watch ---------- */
-    function isOurUI(node) {
-        return Boolean(isElement(node) && (
-            (state.root && state.root.contains(node)) ||
-            (state.highlight && state.highlight.contains(node))
-        ));
+    function active() {
+        return !state.destroyed && typeof document !== "undefined" && !document.hidden &&
+            (typeof document.hasFocus !== "function" || document.hasFocus());
     }
+    function markUI(node) { node.setAttribute("data-tw-debug-ui", ""); }
+    function isOurUI(node) {
+        return Boolean(isElement(node) && ((node.closest && node.closest("[data-tw-debug-ui]")) ||
+            (state.root && state.root.contains(node)) || node === state.highlight));
+    }
+    function leavePage() {
+        if (state.selected || state.picking || state.panelMode === "inspect") stopInspection();
+    }
+    function onVisibility() { if (!active()) leavePage(); }
     function ensureHighlight() {
         if (state.destroyed || !state.selected || !state.root || state.root.hidden || state.panelMode !== "inspect") return null;
         if (state.highlight && state.highlight.isConnected) return state.highlight;
         if (!document.body) return null;
         const node = document.createElement("div");
+        markUI(node);
         node.setAttribute("aria-hidden", "true");
         node.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #00dbff;box-shadow:0 0 0 1px #001e28;box-sizing:border-box;display:none";
         document.body.appendChild(node);
@@ -2499,6 +1493,7 @@ function initializeModularDebugger(scriptNamespace) {
         return node;
     }
     function updateHighlight() {
+        if (!active()) return;
         const marker = ensureHighlight();
         if (!marker) return;
         const node = state.selected;
@@ -2525,6 +1520,9 @@ function initializeModularDebugger(scriptNamespace) {
         if (typeof window === "undefined" || enable === state.viewportListeners) return;
         state.viewportListeners = enable;
         const method = enable ? "addEventListener" : "removeEventListener";
+        window[method]("blur", leavePage);
+        window[method]("pagehide", leavePage);
+        document[method]("visibilitychange", onVisibility);
         window[method]("scroll", onViewportChanged, true);
         window[method]("resize", onViewportChanged);
     }
@@ -2532,7 +1530,7 @@ function initializeModularDebugger(scriptNamespace) {
         if (state.highlight) { state.highlight.remove(); state.highlight = null; }
     }
     function updateInspector() {
-        if (!state.inspectorText) return;
+        if (!state.inspectorText || !active() || state.panelMode !== "inspect") return;
         state.inspectorText.textContent = state.selected ? trim([
             `Selected: ${describe(state.selected)}`,
             `Parent: ${describe(state.selected.parentElement)}`,
@@ -2559,13 +1557,14 @@ function initializeModularDebugger(scriptNamespace) {
     }
     function onPickKey(event) {
         if (event.key === "Escape") {
+            event.stopImmediatePropagation();
             event.preventDefault();
             stopPicker();
             updateInspector();
         }
     }
     function startPicker() {
-        if (state.destroyed || !state.root || !state.root.isConnected || state.root.hidden || state.picking) return;
+        if (!active() || !state.root || !state.root.isConnected || state.root.hidden || state.picking) return;
         state.picking = true;
         document.addEventListener("click", onPickClick, true);
         ["pointerdown", "pointerup", "touchstart", "touchend", "mousedown", "mouseup"].forEach(type => document.addEventListener(type, suppressPickAction, { capture: true, passive: false }));
@@ -2582,19 +1581,22 @@ function initializeModularDebugger(scriptNamespace) {
     }
     function stopWatch() {
         if (state.observer) state.observer.disconnect();
-        if (state.parentObserver) state.parentObserver.disconnect();
         state.observer = null;
-        state.parentObserver = null;
         state.watching = false;
         state.pendingMutations = 0;
         updateInspector();
     }
     function handleMutations(mutations) {
-        if (!state.watching) return;
+        if (!active()) { leavePage(); return; }
+        if (!state.watching || !state.selected) return;
         const stamp = new Date().toISOString();
         let changed = 0;
         for (const mutation of mutations) {
             if (changed >= 8) break;
+            if (isOurUI(mutation.target)) continue;
+            if (mutation.type === "childList" &&
+                Array.prototype.every.call(mutation.addedNodes, isOurUI) &&
+                Array.prototype.every.call(mutation.removedNodes, isOurUI)) continue;
             const detail = mutation.type === "characterData" ? "text node changed (content omitted)" : mutation.type === "attributes"
                 ? `attribute ${mutation.attributeName} on ${describe(mutation.target)}`
                 : `childList (+${mutation.addedNodes.length}/-${mutation.removedNodes.length}) on ${describe(mutation.target)}`;
@@ -2610,18 +1612,43 @@ function initializeModularDebugger(scriptNamespace) {
                     state.mutationLogPending = false;
                     const count = state.pendingMutations;
                     state.pendingMutations = 0;
+                    if (!active()) { leavePage(); return; }
+                    if (count && state.watching) updateInspector();
                     if (count && state.watching) log(`DOM watch: ${count} sampled change(s) near ${describe(state.selected)}`, "DEBUG");
                 });
             }
         }
-        if (state.selected && !state.selected.isConnected) {
-            warn(`DOM watch: selected element detached: ${describe(state.selected)}`);
-            stopWatch();
+        checkSelection();
+    }
+    function parentOf(node) {
+        return node.parentNode || (node.nodeType === 11 ? node.host : null);
+    }
+    function checkSelection() {
+        if (!state.selected) return;
+        if (!active()) { leavePage(); return; }
+        if (!state.selected.isConnected || isOurUI(state.selected)) {
+            warn("DOM selection detached or replaced. Pick again.");
+            stopInspection();
+        } else if (state.ancestors.some((node, i) => node !==
+            parentOf(i ? state.ancestors[i - 1] : state.selected))) {
+            observeParents();
         }
-        updateInspector();
+    }
+    function observeParents() {
+        if (state.parentObserver) state.parentObserver.disconnect();
+        state.ancestors = [];
+        if (!state.selected || typeof MutationObserver === "undefined") return;
+        state.parentObserver = new MutationObserver(records => {
+            if (state.watching) handleMutations(records);
+            else checkSelection();
+        });
+        for (let node = state.selected.parentNode; node; node = parentOf(node)) {
+            state.ancestors.push(node);
+            state.parentObserver.observe(node, { childList: true });
+        }
     }
     function watchElement(element = state.selected) {
-        if (state.destroyed || !isElement(element) || !element.isConnected || element === document.documentElement || element === document.body) {
+        if (!active() || !isElement(element) || isOurUI(element) || !element.isConnected || element === document.documentElement || element === document.body) {
             warn("DOM watch requires a specific element, not the document root/body.");
             return false;
         }
@@ -2638,14 +1665,6 @@ function initializeModularDebugger(scriptNamespace) {
             attributes: true, childList: true, characterData: true, subtree: true,
             attributeFilter: ["class", "id", "role", "aria-expanded", "hidden", "disabled", "data-state"]
         });
-        if (element.parentElement) {
-            state.parentObserver = new MutationObserver(handleMutations);
-            let ancestor = element.parentElement;
-            while (ancestor) {
-                state.parentObserver.observe(ancestor, { childList: true });
-                ancestor = ancestor.parentNode;
-            }
-        }
         state.watching = true;
         info(`DOM watch enabled: ${describe(element)}`);
         updateInspector();
@@ -2658,9 +1677,10 @@ function initializeModularDebugger(scriptNamespace) {
         if (next && next !== document.body && next !== document.documentElement) inspectElement(next);
     }
     function inspectElement(element) {
-        if (state.destroyed || !isElement(element) || isOurUI(element) || !ensureUI()) return false;
+        if (!active() || !isElement(element) || !element.isConnected || (element.ownerDocument && element.ownerDocument !== document) || isOurUI(element) || !ensureUI()) return false;
         if (state.watching && state.selected !== element) stopWatch();
         state.selected = element;
+        observeParents();
         if (state.resizeObserver) state.resizeObserver.disconnect();
         if (typeof ResizeObserver === "function") {
             state.resizeObserver = new ResizeObserver(onViewportChanged);
@@ -2668,12 +1688,11 @@ function initializeModularDebugger(scriptNamespace) {
         }
         state.changeLog.length = 0;
         showPanel("inspect");
-        updateInspector();
         info(`DOM selected: ${describe(element)} | ${makeSelector(element)}`);
         return true;
     }
     function inspect() {
-        if (!showPanel("inspect")) return false;
+        if (!active() || !showPanel("inspect")) return false;
         startPicker();
         return true;
     }
@@ -2681,16 +1700,21 @@ function initializeModularDebugger(scriptNamespace) {
         stopPicker();
         stopWatch();
         state.selected = null;
+        if (state.parentObserver) state.parentObserver.disconnect();
+        state.parentObserver = null;
+        state.ancestors = [];
         if (state.resizeObserver) state.resizeObserver.disconnect();
         state.resizeObserver = null;
         state.changeLog.length = 0;
         removeHighlight();
         setViewportListeners(false);
-        if (state.root && !state.root.hidden) showPanel("logs");
+        if (!state.destroyed && state.root && state.root.isConnected && !state.root.hidden) showPanel("logs");
+        state.panelMode = "logs";
+        if (state.inspectorText) state.inspectorText.textContent = "";
     }
     async function copyInspection(button = null) {
         if (state.destroyed) return false;
-        if (!state.selected) { showCopyResult(button, "No selection"); return false; }
+        if (!active() || !state.selected || !state.selected.isConnected) { showCopyResult(button, "No selection"); return false; }
         const result = await writeClipboard(getInspectionReport());
         showCopyResult(button, result ? "Copied!" : "Failed");
         return result;
@@ -2705,6 +1729,7 @@ function initializeModularDebugger(scriptNamespace) {
         button.setAttribute("aria-label", label);
         button.className = `${id}-btn`;
         button.addEventListener("click", handler);
+        state.controls.set(button, handler);
         return button;
     }
     function ensureStyles() {
@@ -2712,6 +1737,7 @@ function initializeModularDebugger(scriptNamespace) {
         if (state.style && state.style.isConnected) return;
         if (!document.head && !document.body) return;
         const style = document.createElement("style");
+        markUI(style);
         style.id = `${id}-styles`;
         style.textContent = `
           @keyframes ${id}-reset {from{opacity:.7}to{opacity:1}}
@@ -2740,19 +1766,22 @@ function initializeModularDebugger(scriptNamespace) {
         state.style = style;
     }
     function ensureUI() {
-        if (state.destroyed) return false;
-        if (state.root && state.root.isConnected) { ensureStyles(); return true; }
+        if (state.destroyed || typeof document === "undefined") return false;
+        if (state.root && state.root.isConnected && state.observedBody === document.body) { ensureStyles(); return true; }
+        if (state.root && !state.uiObserver && state.root.isConnected) { ensureStyles(); return true; }
+        if (state.root) releasePanel();
         if (!document.body) return false;
         ensureStyles();
         const root = document.createElement("section");
+        markUI(root);
         root.id = id;
         root.hidden = true;
-        root.setAttribute("aria-label", `Debug console: ${String(scriptNamespace)}`);
+        root.setAttribute("aria-label", `Debug console: ${namespace}`);
         const toolbar = document.createElement("div");
         toolbar.className = `${id}-toolbar`;
         const title = document.createElement("span");
         title.className = `${id}-title`;
-        title.textContent = `🪲 ${String(scriptNamespace)}`;
+        title.textContent = `🪲 ${namespace}`;
         toolbar.append(title,
             createButton("Copy", "Copy logs", function () { void copy(this); }),
             createButton("Clear", "Clear logs", clear),
@@ -2771,7 +1800,7 @@ function initializeModularDebugger(scriptNamespace) {
             createButton("↑ Parent", "Inspect parent element", () => moveSelection("parent")),
             createButton("↓ Child", "Inspect first child element", () => moveSelection("child")),
             createButton("Watch", "Watch selected element for DOM mutations", () => { watchElement(); }),
-            createButton("Stop watch", "Disconnect mutation observers", stopWatch),
+            createButton("Stop watch", "Stop recording changes", stopWatch),
             createButton("Copy DOM", "Copy sanitized DOM report", function () { void copyInspection(this); }),
             createButton("Exit", "Close inspector", stopInspection));
         const status = document.createElement("div");
@@ -2785,22 +1814,30 @@ function initializeModularDebugger(scriptNamespace) {
         attachUIObserver();
         return true;
     }
+    function releasePanel() {
+        if (state.uiObserver) state.uiObserver.disconnect();
+        state.uiObserver = state.observedBody = null;
+        for (const [button, handler] of state.controls) {
+            button.removeEventListener("click", handler);
+            const saved = state.statuses.get(button);
+            if (saved) {
+                clearTimeout(saved.timer);
+                button.replaceChildren(...saved.nodes);
+                state.statuses.delete(button);
+            }
+        }
+        state.controls.clear();
+        stopInspection();
+        if (state.root) state.root.remove();
+        state.root = state.logArea = state.inspector = state.inspectorText = state.statusBar = null;
+    }
     function attachUIObserver() {
         if (typeof MutationObserver === "undefined" || !document.body) return;
         if (state.uiObserver) state.uiObserver.disconnect();
         // Only direct children of body, not the constantly changing React subtree.
         state.uiObserver = new MutationObserver(() => {
             if (state.root && (!state.root.isConnected || state.observedBody !== document.body)) {
-                stopPicker();
-                stopWatch();
-                removeHighlight();
-                setViewportListeners(false);
-                if (state.root) state.root.remove();
-                if (state.resizeObserver) state.resizeObserver.disconnect();
-                state.resizeObserver = null;
-                state.selected = null;
-                state.root = state.logArea = state.inspector = state.inspectorText = state.statusBar = null;
-                state.uiObserver.disconnect();
+                releasePanel();
             }
         });
         state.uiObserver.observe(document.body, { childList: true });
@@ -2833,9 +1870,8 @@ function initializeModularDebugger(scriptNamespace) {
     function destroy() {
         if (state.destroyed) return;
         state.destroyed = true;
-        stopInspection();
-        if (state.uiObserver) state.uiObserver.disconnect();
-        if (state.resizeObserver) state.resizeObserver.disconnect();
+        releasePanel();
+
         for (const handle of state.frames) {
             if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(handle);
         }
@@ -2845,7 +1881,6 @@ function initializeModularDebugger(scriptNamespace) {
             button.replaceChildren(...saved.nodes);
         }
         state.statuses.clear();
-        if (state.root) state.root.remove();
         if (state.style) state.style.remove();
         removeHighlight();
         state.root = state.logArea = state.inspector = state.inspectorText = state.statusBar = state.style = null;
@@ -2859,6 +1894,7 @@ function initializeModularDebugger(scriptNamespace) {
     });
 }
 
+
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
     else start();
 })( (() => {
@@ -2870,7 +1906,7 @@ function initializeModularDebugger(scriptNamespace) {
         script: {
             ...script,
             name: typeof script.name === "string" && script.name.trim() ? script.name : "Torn Job Points Default Setter",
-            version: typeof script.version === "string" ? script.version : "1.2.3"
+            version: typeof script.version === "string" ? script.version : "1.2.4"
         }
     };
 })());
